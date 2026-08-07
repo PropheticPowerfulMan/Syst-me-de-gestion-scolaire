@@ -33,6 +33,7 @@ frontend/.env
 *.log
 frontend/*.log
 backend/*.log
+backend/var/
 
 # IDE / OS
 .vscode/
