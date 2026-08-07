@@ -1,7 +1,9 @@
+from django.db import transaction
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
+from apps.integration.orbit import delete_student, sync_parent, sync_student
 from .models import Student
-from .serializers import StudentSerializer, StudentCreateSerializer, StudentDetailSerializer
+from .serializers import FamilyRegistrationSerializer, StudentSerializer, StudentCreateSerializer, StudentDetailSerializer
 from apps.users.permissions import IsAdminUser, IsTeacherOrAdmin, IsOwnerOrAdmin
 
 
@@ -22,6 +24,17 @@ class StudentListCreateView(generics.ListCreateAPIView):
             return [IsAdminUser()]
         return [IsTeacherOrAdmin()]
 
+    def perform_create(self, serializer):
+        student = serializer.save()
+        if student.parent_id:
+            sync_parent(student.parent)
+        sync_student(student)
+
+
+class FamilyRegistrationView(generics.CreateAPIView):
+    serializer_class = FamilyRegistrationSerializer
+    permission_classes = [IsAdminUser]
+
 
 class StudentDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = Student.objects.select_related('user', 'current_class', 'parent')
@@ -32,10 +45,28 @@ class StudentDetailView(generics.RetrieveUpdateDestroyAPIView):
             return StudentSerializer
         return StudentDetailSerializer
 
+    def perform_update(self, serializer):
+        student = serializer.save()
+        if student.parent_id:
+            sync_parent(student.parent)
+        sync_student(student)
+
     def destroy(self, request, *args, **kwargs):
         student = self.get_object()
-        student.is_active = False
-        student.user.is_active = False
-        student.user.save()
-        student.save()
+        parent = student.parent
+
+        with transaction.atomic():
+            student.user.is_active = False
+            student.user.save(update_fields=['is_active'])
+
+            student.is_active = False
+            student.save(update_fields=['is_active'])
+
+            def _sync_deactivation():
+                delete_student(student)
+                if parent is not None:
+                    sync_parent(parent)
+
+            transaction.on_commit(_sync_deactivation)
+
         return Response({'detail': 'Student deactivated.'}, status=status.HTTP_200_OK)

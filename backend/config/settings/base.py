@@ -11,6 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 SECRET_KEY = config('SECRET_KEY', default='django-insecure-change-me-in-production')
 
 ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1').split(',')
+FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000')
 
 # ─── Application Definition ────────────────────────────────────────────────────
 DJANGO_APPS = [
@@ -31,6 +32,7 @@ THIRD_PARTY_APPS = [
 ]
 
 LOCAL_APPS = [
+    'apps.integration.apps.IntegrationConfig',
     'apps.users.apps.UsersConfig',
     'apps.students.apps.StudentsConfig',
     'apps.teachers.apps.TeachersConfig',
@@ -40,6 +42,7 @@ LOCAL_APPS = [
     'apps.timetable.apps.TimetableConfig',
     'apps.communication.apps.CommunicationConfig',
     'apps.analytics.apps.AnalyticsConfig',
+    'apps.intelligence.apps.IntelligenceConfig',
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -87,11 +90,13 @@ DATABASES = {
         'PASSWORD': config('DB_PASSWORD', default='savanex_pass'),
         'HOST': config('DB_HOST', default='localhost'),
         'PORT': config('DB_PORT', default='5432'),
-        'OPTIONS': {
-            'connect_timeout': 10,
-        },
     }
 }
+
+if DATABASES['default']['ENGINE'] == 'django.db.backends.postgresql':
+    DATABASES['default']['OPTIONS'] = {
+        'connect_timeout': 10,
+    }
 
 # ─── Custom User Model ──────────────────────────────────────────────────────────
 AUTH_USER_MODEL = 'users.User'
@@ -147,6 +152,14 @@ REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
         'rest_framework.renderers.JSONRenderer',
     ],
+    'DEFAULT_THROTTLE_CLASSES': [
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+    ],
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': config('DRF_ANON_THROTTLE_RATE', default='120/hour'),
+        'user': config('DRF_USER_THROTTLE_RATE', default='1200/hour'),
+    },
 }
 
 # ─── JWT Settings ───────────────────────────────────────────────────────────────
@@ -170,3 +183,12 @@ EMAIL_USE_TLS = config('EMAIL_USE_TLS', default=True, cast=bool)
 EMAIL_HOST_USER = config('EMAIL_HOST_USER', default='')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD', default='')
 DEFAULT_FROM_EMAIL = config('DEFAULT_FROM_EMAIL', default='noreply@savanex.school')
+SCHOOL_NAME = config('SCHOOL_NAME', default='SAVANEX School')
+SMS_ENABLED = config('SMS_ENABLED', default=True, cast=bool)
+SMS_WEBHOOK_URL = config('SMS_WEBHOOK_URL', default='')
+SMS_WEBHOOK_TOKEN = config('SMS_WEBHOOK_TOKEN', default='')
+TWILIO_ACCOUNT_SID = config('TWILIO_ACCOUNT_SID', default='')
+TWILIO_AUTH_TOKEN = config('TWILIO_AUTH_TOKEN', default='')
+TWILIO_FROM_NUMBER = config('TWILIO_FROM_NUMBER', default='')
+INTELLIGENCE_INGEST_API_KEY = config('INTELLIGENCE_INGEST_API_KEY', default='')
+SAVANEX_ORBIT_OUTBOX_RETRY_INTERVAL_SECONDS = config('SAVANEX_ORBIT_OUTBOX_RETRY_INTERVAL_SECONDS', default=30, cast=int)

@@ -1,7 +1,18 @@
+from django.db import transaction
+from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core.mail import send_mail
+from django.core.validators import validate_email
+from django.core.exceptions import ValidationError
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from rest_framework import generics, status, permissions
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView
+from apps.integration.orbit import delete_parent, delete_student, sync_parent, sync_student, sync_teacher
+from apps.teachers.services import deactivate_teacher
 from .models import User
 from .serializers import (
     CustomTokenObtainPairSerializer,
@@ -11,6 +22,9 @@ from .serializers import (
     PasswordChangeSerializer,
 )
 from .permissions import IsAdminUser
+
+
+PASSWORD_RESET_RESPONSE = {'detail': 'If an account exists, a reset link will be sent.'}
 
 
 class CustomTokenObtainPairView(TokenObtainPairView):
@@ -25,6 +39,11 @@ class UserMeView(generics.RetrieveUpdateAPIView):
     def get_object(self):
         return self.request.user
 
+    def perform_update(self, serializer):
+        user = serializer.save()
+        if user.role == User.ROLE_PARENT:
+            sync_parent(user)
+
 
 class UserListCreateView(generics.ListCreateAPIView):
     """Admin-only: list all users or create a new user."""
@@ -36,8 +55,13 @@ class UserListCreateView(generics.ListCreateAPIView):
             return UserCreateSerializer
         return UserListSerializer
 
+    def perform_create(self, serializer):
+        user = serializer.save()
+        if user.role == User.ROLE_PARENT:
+            sync_parent(user)
+
     filterset_fields = ['role', 'is_active']
-    search_fields = ['username', 'first_name', 'last_name', 'email']
+    search_fields = ['username', 'access_code', 'first_name', 'last_name', 'email', 'kcs_card_id']
 
 
 class UserDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -50,10 +74,62 @@ class UserDetailView(generics.RetrieveUpdateDestroyAPIView):
             return UserCreateSerializer
         return UserListSerializer
 
+    def perform_update(self, serializer):
+        user = serializer.save()
+        if user.role == User.ROLE_PARENT:
+            sync_parent(user)
+
     def destroy(self, request, *args, **kwargs):
         user = self.get_object()
+
+        if user.role == User.ROLE_PARENT:
+            children = list(user.children.select_related('user', 'parent'))
+            active_children = [child for child in children if child.is_active]
+
+            with transaction.atomic():
+                for child in children:
+                    if child.parent_id == user.pk:
+                        child.parent = None
+                        child.save(update_fields=['parent'])
+
+                user.is_active = False
+                user.save(update_fields=['is_active'])
+
+                def _sync_parent_deactivation():
+                    for child in active_children:
+                        sync_student(child)
+                    delete_parent(user)
+
+                transaction.on_commit(_sync_parent_deactivation)
+
+            return Response({'detail': 'User deactivated.'}, status=status.HTTP_200_OK)
+
+        if user.role == User.ROLE_STUDENT and hasattr(user, 'student_profile'):
+            student = user.student_profile
+            parent = student.parent
+
+            with transaction.atomic():
+                user.is_active = False
+                user.save(update_fields=['is_active'])
+
+                student.is_active = False
+                student.save(update_fields=['is_active'])
+
+                def _sync_student_deactivation():
+                    delete_student(student)
+                    if parent is not None:
+                        sync_parent(parent)
+
+                transaction.on_commit(_sync_student_deactivation)
+
+            return Response({'detail': 'User deactivated.'}, status=status.HTTP_200_OK)
+
+        if hasattr(user, 'teacher_profile'):
+            deactivate_teacher(user.teacher_profile)
+            return Response({'detail': 'User deactivated.'}, status=status.HTTP_200_OK)
+
         user.is_active = False
-        user.save()
+        user.save(update_fields=['is_active'])
         return Response({'detail': 'User deactivated.'}, status=status.HTTP_200_OK)
 
 
@@ -63,5 +139,76 @@ def change_password(request):
     serializer = PasswordChangeSerializer(data=request.data, context={'request': request})
     serializer.is_valid(raise_exception=True)
     request.user.set_password(serializer.validated_data['new_password'])
-    request.user.save()
+    request.user.must_change_password = False
+    request.user.password_generated_by_system = False
+    request.user.save(update_fields=['password', 'must_change_password', 'password_generated_by_system'])
+    if request.user.role == User.ROLE_PARENT:
+        sync_parent(request.user)
+    elif request.user.role == User.ROLE_STUDENT and hasattr(request.user, 'student_profile'):
+        sync_student(request.user.student_profile)
+    elif request.user.role in (User.ROLE_TEACHER, User.ROLE_EMPLOYEE) and hasattr(request.user, 'teacher_profile'):
+        sync_teacher(request.user.teacher_profile)
     return Response({'detail': 'Password changed successfully.'})
+
+
+@api_view(['POST'])
+@permission_classes([permissions.AllowAny])
+def forgot_password(request):
+    email = (request.data.get('email') or '').strip().lower()
+    try:
+        validate_email(email)
+    except ValidationError:
+        return Response({'email': ['Enter a valid email address.']}, status=status.HTTP_400_BAD_REQUEST)
+
+    user = User.objects.filter(email__iexact=email, is_active=True).first()
+    if user:
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = default_token_generator.make_token(user)
+        frontend_url = getattr(settings, 'FRONTEND_URL', 'http://localhost:3000').rstrip('/')
+        reset_url = f'{frontend_url}/login?uid={uid}&resetToken={token}'
+        message = (
+            f'Bonjour {user.get_full_name() or user.username},\n\n'
+            'Une demande de reinitialisation de mot de passe a ete faite pour votre compte SAVANEX.\n'
+            f'Lien de reinitialisation: {reset_url}\n\n'
+            "Ignorez ce message si vous n'etes pas a l'origine de la demande."
+        )
+        try:
+            send_mail(
+                'SAVANEX password reset',
+                message,
+                settings.DEFAULT_FROM_EMAIL,
+                [user.email],
+                fail_silently=False,
+            )
+        except Exception:
+            print(f'[auth] SAVANEX password reset link for {user.email}: {reset_url}')
+
+    return Response(PASSWORD_RESET_RESPONSE)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.AllowAny])
+def reset_password(request):
+    uid = (request.data.get('uid') or '').strip()
+    token = (request.data.get('token') or '').strip()
+    password = request.data.get('password') or ''
+
+    try:
+        user_id = force_str(urlsafe_base64_decode(uid))
+        user = User.objects.get(pk=user_id, is_active=True)
+    except Exception:
+        user = None
+
+    if not user or not default_token_generator.check_token(user, token):
+        return Response({'detail': 'Password reset link is invalid or expired.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        validate_password(password, user=user)
+    except ValidationError as exc:
+        return Response({'password': list(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+    user.set_password(password)
+    user.must_change_password = False
+    user.password_generated_by_system = False
+    user.save(update_fields=['password', 'must_change_password', 'password_generated_by_system'])
+    return Response({'detail': 'Password reset completed.'})

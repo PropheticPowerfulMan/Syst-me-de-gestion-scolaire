@@ -1,4 +1,5 @@
 from rest_framework import viewsets, permissions
+from apps.integration.orbit import sync_class, sync_teacher
 from .models import AcademicYear, Level, Class, Subject, ClassSubject
 from .serializers import (
     AcademicYearSerializer,
@@ -47,6 +48,18 @@ class ClassViewSet(viewsets.ModelViewSet):
         if self.action == 'retrieve':
             return ClassDetailSerializer
         return ClassSerializer
+
+    def perform_create(self, serializer):
+        class_instance = serializer.save()
+        if class_instance.class_teacher_id:
+            sync_teacher(class_instance.class_teacher)
+        sync_class(class_instance)
+
+    def perform_update(self, serializer):
+        class_instance = serializer.save()
+        if class_instance.class_teacher_id:
+            sync_teacher(class_instance.class_teacher)
+        sync_class(class_instance)
 
 
 class ClassSubjectViewSet(viewsets.ModelViewSet):

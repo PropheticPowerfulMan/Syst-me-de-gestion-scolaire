@@ -1,5 +1,9 @@
 from rest_framework import generics, status
 from rest_framework.response import Response
+from apps.communication.models import Notification
+from apps.communication.services import deliver_user_communication
+from apps.integration.orbit import sync_teacher
+from .services import deactivate_teacher
 from .models import Teacher
 from .serializers import TeacherSerializer, TeacherCreateSerializer, TeacherDetailSerializer
 from apps.users.permissions import IsAdminUser, IsTeacherOrAdmin, IsOwnerOrAdmin
@@ -7,9 +11,9 @@ from apps.users.permissions import IsAdminUser, IsTeacherOrAdmin, IsOwnerOrAdmin
 
 class TeacherListCreateView(generics.ListCreateAPIView):
     queryset = Teacher.objects.select_related('user').filter(is_active=True)
-    filterset_fields = ['specialization', 'is_active']
-    search_fields = ['teacher_id', 'user__first_name', 'user__last_name', 'user__email']
-    ordering_fields = ['teacher_id', 'user__last_name', 'hire_date']
+    filterset_fields = ['employee_type', 'department', 'employment_status', 'contract_type', 'pay_frequency', 'specialization', 'is_active']
+    search_fields = ['teacher_id', 'employee_id', 'job_title', 'work_email', 'national_id_number', 'user__first_name', 'user__last_name', 'user__email']
+    ordering_fields = ['teacher_id', 'employee_id', 'user__last_name', 'hire_date']
 
     def get_permissions(self):
         if self.request.method == 'POST':
@@ -20,6 +24,24 @@ class TeacherListCreateView(generics.ListCreateAPIView):
         if self.request.method == 'POST':
             return TeacherCreateSerializer
         return TeacherSerializer
+
+    def perform_create(self, serializer):
+        teacher = serializer.save()
+        sync_teacher(teacher)
+        subject = 'Acces SAVANEX employe active'
+        body = (
+            f"Bonjour {teacher.full_name or teacher.user.username}, votre profil employe SAVANEX est active. "
+            f"Matricule: {teacher.employee_id}. Identifiant: {teacher.user.username}. "
+            f"Code d'acces: {teacher.user.access_code}. "
+            "Le mot de passe temporaire doit etre change a la premiere connexion."
+        )
+        deliver_user_communication(
+            teacher.user,
+            subject,
+            body,
+            notif_type=Notification.TYPE_ANNOUNCEMENT,
+            link='/teachers',
+        )
 
 
 class TeacherDetailView(generics.RetrieveUpdateDestroyAPIView):
@@ -35,10 +57,11 @@ class TeacherDetailView(generics.RetrieveUpdateDestroyAPIView):
             return TeacherSerializer
         return TeacherDetailSerializer
 
+    def perform_update(self, serializer):
+        teacher = serializer.save()
+        sync_teacher(teacher)
+
     def destroy(self, request, *args, **kwargs):
         teacher = self.get_object()
-        teacher.is_active = False
-        teacher.user.is_active = False
-        teacher.user.save()
-        teacher.save()
+        deactivate_teacher(teacher)
         return Response({'detail': 'Teacher deactivated.'}, status=status.HTTP_200_OK)

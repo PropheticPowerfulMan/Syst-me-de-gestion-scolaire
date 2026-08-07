@@ -3,6 +3,8 @@ from rest_framework import generics, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from apps.integration.orbit import sync_attendance
+from apps.intelligence.services import observe_attendance
 from .models import Attendance
 from .serializers import AttendanceSerializer, BulkAttendanceSerializer
 from apps.users.permissions import IsTeacherOrAdmin
@@ -16,13 +18,20 @@ class AttendanceListCreateView(generics.ListCreateAPIView):
     search_fields = ['student__student_id', 'student__user__first_name', 'student__user__last_name']
 
     def perform_create(self, serializer):
-        serializer.save(recorded_by=self.request.user)
+        attendance = serializer.save(recorded_by=self.request.user)
+        sync_attendance(attendance)
+        observe_attendance(attendance, actor=self.request.user)
 
 
 class AttendanceDetailView(generics.RetrieveUpdateDestroyAPIView):
     queryset = Attendance.objects.select_related('student__user', 'class_subject__subject', 'recorded_by').all()
     serializer_class = AttendanceSerializer
     permission_classes = [IsTeacherOrAdmin]
+
+    def perform_update(self, serializer):
+        attendance = serializer.save()
+        sync_attendance(attendance)
+        observe_attendance(attendance, actor=self.request.user)
 
 
 @api_view(['POST'])
@@ -47,6 +56,8 @@ def bulk_attendance(request):
                 'recorded_by': request.user,
             },
         )
+        sync_attendance(attendance)
+        observe_attendance(attendance, actor=request.user)
         results.append(attendance.id)
 
     return Response({'detail': 'Bulk attendance saved.', 'records': results}, status=status.HTTP_200_OK)
@@ -82,7 +93,7 @@ def attendance_report(request):
             'late': item['late'],
             'excused': item['excused'],
             'attendance_rate': round(attendance_rate, 2),
-            'at_risk': attendance_rate < 75,
+            'at_risk': attendance_rate < 70,
         })
 
     return Response(result)
