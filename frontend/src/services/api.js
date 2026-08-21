@@ -371,6 +371,21 @@ const mergeLocalAndSharedStudents = (localStudents, sharedDirectory) => {
 
 export const authService = {
   async login(username, password) {
+    if (DEMO_MODE_ENABLED) {
+      const normalizedIdentifier = String(username || '').trim().toLowerCase();
+      const acceptedIdentifiers = new Set([demoUser.username, demoUser.email]);
+      if (!acceptedIdentifiers.has(normalizedIdentifier) || String(password || '').length < 8) {
+        const error = new Error('Identifiants de demonstration invalides.');
+        error.response = { data: { detail: error.message }, status: 401 };
+        throw error;
+      }
+      return {
+        access: DEMO_ACCESS_TOKEN,
+        refresh: 'demo-refresh-token',
+        user: demoUser,
+      };
+    }
+
     const res = await api.post('/auth/login/', { username, password });
     return res.data;
   },
