@@ -1,4 +1,6 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import DateSelect from '../../components/common/DateSelect';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import DashboardLayout from '../../components/layout/DashboardLayout';
 import DataTable from '../../components/ui/DataTable';
@@ -67,13 +69,13 @@ const splitClassName = (value) => {
 
 const createStudentDraft = () => ({
   firstName: '',
+  middleName: '',
   lastName: '',
   email: '',
   classLevel: '',
   classSuffix: '',
   dateOfBirth: '',
   gender: 'F',
-  address: '',
   identity: { ...emptyIdentityCapture },
 });
 
@@ -82,20 +84,27 @@ const createEditForm = (student) => {
   const classParts = splitClassName(student?.class_name || '');
 
   return {
-    firstName: nameParts[0] || '',
-    lastName: nameParts.slice(1).join(' '),
+    lastName: nameParts[0] || '',
+    middleName: nameParts.slice(1, -1).join(' '),
+    firstName: nameParts.length > 1 ? nameParts[nameParts.length - 1] : '',
     email: student?.email || '',
     classLevel: standardClassLevels.includes(classParts.level) ? classParts.level : '',
     classSuffix: classParts.suffix || '',
     dateOfBirth: student?.date_of_birth || '',
     gender: student?.gender || 'F',
-    address: student?.address || '',
     notes: student?.notes || '',
+    identity: {
+      photo_data: student?.photo_data || '',
+      photo_source: student?.photo_source || '',
+      left_fingerprint_data: student?.left_fingerprint_data || '',
+      right_fingerprint_data: student?.right_fingerprint_data || '',
+    },
   };
 };
 
-const StudentsPage = () => {
+const StudentsPage = ({ familyWorkspace = false }) => {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [classLevelFilter, setClassLevelFilter] = useState('all');
   const [classSuffixFilter, setClassSuffixFilter] = useState('all');
@@ -106,17 +115,33 @@ const StudentsPage = () => {
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const [selectedStudent, setSelectedStudent] = useState(null);
-  const [familyDialogOpen, setFamilyDialogOpen] = useState(false);
+  const [familyDialogOpen, setFamilyDialogOpen] = useState(familyWorkspace);
   const [editingStudent, setEditingStudent] = useState(null);
   const [editForm, setEditForm] = useState(createEditForm(null));
   const [savingEdit, setSavingEdit] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const [lastTemporaryCredentials, setLastTemporaryCredentials] = useState(null);
+  const [credentialsDialogOpen, setCredentialsDialogOpen] = useState(false);
+  const [resettingId, setResettingId] = useState(null);
+
+  useEffect(() => {
+    setFamilyDialogOpen(familyWorkspace);
+  }, [familyWorkspace]);
+  const closeFamilyWorkspace = () => {
+    if (familyWorkspace) {
+      navigate('/students');
+      return;
+    }
+    setFamilyDialogOpen(false);
+  };
+
   const [form, setForm] = useState({
     parentFirstName: '',
+    parentMiddleName: '',
     parentLastName: '',
     parentEmail: '',
     parentPhone: '',
+    parentAddress: '',
     parentIdentity: { ...emptyIdentityCapture },
     students: [createStudentDraft()],
   });
@@ -137,6 +162,26 @@ const StudentsPage = () => {
     };
 
     void loadStudents();
+    let refreshInFlight = false;
+    const refresh = async () => {
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      try {
+        setStudents(await studentsService.getAll());
+      } catch {
+        // Le prochain cycle retentera sans masquer les données déjà affichées.
+      } finally {
+        refreshInFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => void refresh(), 1500);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('savanex:directory-changed', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('savanex:directory-changed', refresh);
+    };
   }, []);
 
   const familyOptions = useMemo(
@@ -267,13 +312,15 @@ const StudentsPage = () => {
     try {
       const payload = {
         first_name: editForm.firstName,
+        middle_name: editForm.middleName,
         last_name: editForm.lastName,
         user_email: editForm.email,
         gender: editForm.gender,
-        address: editForm.address,
         class_level: editForm.classLevel,
         class_suffix: editForm.classSuffix,
         notes: editForm.notes,
+        photo_data: editForm.identity.photo_data,
+        photo_source: editForm.identity.photo_source,
       };
       if (editForm.dateOfBirth) {
         payload.date_of_birth = editForm.dateOfBirth;
@@ -310,6 +357,31 @@ const StudentsPage = () => {
     }
   };
 
+  const resetStudentAccess = async (student) => {
+    const isLocalStudent = student.source !== 'orbit' && Boolean(student.user_id);
+    const identifier = isLocalStudent
+      ? student.user_id
+      : (student.savanex_external_id || student.student_id || student.orbit_id);
+    if (!identifier) return setError('Compte utilisateur introuvable pour cet élève.');
+    setResettingId(student.id);
+    setError('');
+    try {
+      const credentials = await studentsService.resetAccess(identifier, isLocalStudent ? {} : { entityType: 'student', entityData: {
+        fullName: student.full_name,
+        email: student.email,
+        phone: student.phone,
+        studentNumber: student.student_id,
+      } });
+      setLastTemporaryCredentials({ parent: null, students: [{ studentId: student.student_id, ...credentials }] });
+      setCredentialsDialogOpen(true);
+      setFeedback('Un nouveau mot de passe temporaire a été généré.');
+    } catch (resetError) {
+      setError(resetError?.response?.data?.detail || 'Impossible de réinitialiser cet accès.');
+    } finally {
+      setResettingId(null);
+    }
+  };
+
   const columns = [
     { key: 'full_name', label: 'Élève' },
     { key: 'student_id', label: 'ID élève' },
@@ -339,6 +411,7 @@ const StudentsPage = () => {
           ) : (
             <>
               <button type="button" onClick={() => openEditDialog(row)} className="savanex-entity-action savanex-entity-action-edit">Modifier</button>
+              <button type="button" disabled={resettingId === row.id} onClick={() => void resetStudentAccess(row)} className="savanex-entity-action border border-amber-300/40 bg-amber-300/10 text-amber-100">{resettingId === row.id ? 'Reset...' : 'Réinitialiser accès'}</button>
               <button type="button" disabled={deletingId === row.id} onClick={() => void deleteStudentEntity(row)} className="savanex-entity-action savanex-entity-action-danger disabled:opacity-50">
                 {deletingId === row.id ? 'Suppression...' : 'Supprimer'}
               </button>
@@ -374,14 +447,17 @@ const StudentsPage = () => {
       const payload = {
         parent: {
           first_name: form.parentFirstName,
+          middle_name: form.parentMiddleName,
           last_name: form.parentLastName,
           email: form.parentEmail,
           phone: form.parentPhone,
+          address: form.parentAddress,
           ...form.parentIdentity,
         },
         students: form.students.map((student) => ({
           user: {
             first_name: student.firstName,
+            middle_name: student.middleName,
             last_name: student.lastName,
             email: student.email,
             ...student.identity,
@@ -390,7 +466,6 @@ const StudentsPage = () => {
           gender: student.gender,
           class_level: student.classLevel,
           class_suffix: student.classSuffix,
-          address: student.address,
         })),
       };
 
@@ -409,16 +484,19 @@ const StudentsPage = () => {
         parent: parentCredential || null,
         students: studentCredentials,
       });
+      setCredentialsDialogOpen(true);
       setFeedback(`Famille enregistrée avec ${response.studentCount || form.students.length} élève(s). Mot de passe temporaire à changer: ${credentialSummary || 'déjà défini'}.`);
       setForm({
         parentFirstName: '',
+        parentMiddleName: '',
         parentLastName: '',
         parentEmail: '',
         parentPhone: '',
+    parentAddress: '',
         parentIdentity: { ...emptyIdentityCapture },
         students: [createStudentDraft()],
       });
-      setFamilyDialogOpen(false);
+      if (!familyWorkspace) setFamilyDialogOpen(false);
     } catch (submissionError) {
       const responseData = submissionError?.response?.data;
       setError(
@@ -459,7 +537,19 @@ const StudentsPage = () => {
                   <h4 className="mt-1 font-display text-lg font-semibold text-slate-100">Mots de passe à remettre à la famille</h4>
                   <p className="mt-1 text-xs text-slate-300">Format commun de l'écosystème: KCS-123456. Ce mot de passe sert seulement à la première connexion.</p>
                 </div>
-                <span className="rounded-full bg-emerald-300 px-3 py-1 text-xs font-bold text-slate-950">À changer à la première connexion</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-emerald-300 px-3 py-1 text-xs font-bold text-slate-950">À changer à la première connexion</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCredentialsDialogOpen(false);
+                      setLastTemporaryCredentials(null);
+                    }}
+                    className="rounded-lg border border-slate-400/50 bg-slate-950/70 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                  >
+                    Fermer ces informations
+                  </button>
+                </div>
               </div>
               <div className="mt-4 grid gap-3 lg:grid-cols-2">
                 {lastTemporaryCredentials.parent ? (
@@ -482,34 +572,57 @@ const StudentsPage = () => {
             </section>
           ) : null}
 
-          <div className="savanex-family-launcher flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-github-border bg-github-panel/80 p-4 shadow-glass backdrop-blur-xl">
+          <div className={`${familyWorkspace ? 'hidden' : 'savanex-family-launcher flex'} flex-wrap items-center justify-between gap-3 rounded-2xl border border-github-border bg-github-panel/80 p-4 shadow-glass backdrop-blur-xl`}>
             <p className="max-w-2xl text-sm text-slate-300">Tout l'enregistrement se fait maintenant dans une seule fenêtre dédiée : parent, enfants, biométrie et validation finale.</p>
-            <button type="button" onClick={() => setFamilyDialogOpen(true)} className="savanex-primary-family-button">
+            <button type="button" onClick={() => { setError(''); setFamilyDialogOpen(true); }} className="savanex-primary-family-button">
               Ajouter une nouvelle famille
             </button>
           </div>
 
-          {familyDialogOpen ? createPortal((
+          {credentialsDialogOpen && lastTemporaryCredentials ? createPortal((
             <div className={modalBackdropClass}>
+              <section role="dialog" aria-modal="true" aria-label="Identifiants générés" className={`${modalPanelClass} savanex-reset-access-panel max-w-3xl`}>
+                <div className="flex items-start justify-between gap-4">
+                  <div><p className="text-xs uppercase tracking-[0.2em] text-emerald-200">Identifiants générés</p><h3 className="mt-1 text-xl font-bold text-white">Accès à remettre à la famille</h3><p className="mt-2 text-sm text-slate-300">Ces accès fonctionnent dans les portails autorisés de l'écosystème. SAVANEX reste réservé aux administrateurs.</p></div>
+                  <button type="button" onClick={() => setCredentialsDialogOpen(false)} className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-white">Fermer</button>
+                </div>
+                <div className="mt-5 grid gap-3 md:grid-cols-2">
+                  {[lastTemporaryCredentials.parent, ...lastTemporaryCredentials.students].filter(Boolean).map((credential, index) => (
+                    <article key={`${credential.username}-${index}`} className="rounded-xl border border-emerald-300/25 bg-slate-950/80 p-4">
+                      <p className="text-xs font-bold uppercase text-emerald-200">{index === 0 && lastTemporaryCredentials.parent ? 'Parent' : `Élève ${credential.studentId || index}`}</p>
+                      <p className="mt-3 text-base font-bold text-white">{credential.displayName || credential.studentId}</p>
+                      <p className="mt-3 text-sm text-slate-200">Identifiant : <strong className="text-white">{credential.username}</strong></p>
+                      <p className="mt-2 text-sm text-slate-200">Code d'accès : <strong className="text-sky-200">{credential.accessCode}</strong></p>
+                      <p className="mt-2 text-sm text-slate-200">Mot de passe : <strong className="text-emerald-200">{credential.temporaryPassword}</strong></p>
+                    </article>
+                  ))}
+                </div>
+              </section>
+            </div>
+          ), document.body) : null}
+          {familyDialogOpen ? createPortal((
+            <div className={`${modalBackdropClass} ${familyWorkspace ? 'savanex-family-route' : ''}`}>
               <section role="dialog" aria-modal="true" aria-label="Nouvelle famille" className={`${modalPanelClass} savanex-family-modal`}>
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <p className="text-xs uppercase tracking-[0.2em] text-cyan-300">Famille complète</p>
                     <h4 className="mt-1 font-display text-xl font-semibold text-slate-100">Nouvelle famille</h4>
                   </div>
-                  <button type="button" onClick={() => setFamilyDialogOpen(false)} className="rounded-xl border border-github-border bg-slate-950/50 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800/60">Fermer</button>
+                  <button type="button" onClick={closeFamilyWorkspace} className="rounded-xl border border-github-border bg-slate-950/50 px-4 py-2 text-sm text-slate-200 hover:bg-slate-800/60">Fermer</button>
                 </div>
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                  <input value={form.parentFirstName} onChange={(event) => setForm({ ...form, parentFirstName: event.target.value })} placeholder="Prénom du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                   <input value={form.parentLastName} onChange={(event) => setForm({ ...form, parentLastName: event.target.value })} placeholder="Nom du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
+                  <input value={form.parentMiddleName} onChange={(event) => setForm({ ...form, parentMiddleName: event.target.value })} placeholder="Postnom du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
+                  <input value={form.parentFirstName} onChange={(event) => setForm({ ...form, parentFirstName: event.target.value })} placeholder="Prénom du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
                   <input type="email" value={form.parentEmail} onChange={(event) => setForm({ ...form, parentEmail: event.target.value })} placeholder="Email du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
                   <input value={form.parentPhone} onChange={(event) => setForm({ ...form, parentPhone: event.target.value })} placeholder="Téléphone du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
+                  <input value={form.parentAddress} onChange={(event) => setForm({ ...form, parentAddress: event.target.value })} placeholder="Adresse physique du parent" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue md:col-span-2 xl:col-span-3" />
                 </div>
 
                 <div className="mt-4">
                   <IdentityCapturePanel
                     value={form.parentIdentity}
-                    subjectName={`${form.parentFirstName} ${form.parentLastName}`}
+                    subjectName={`${form.parentLastName} ${form.parentMiddleName} ${form.parentFirstName}`}
                     onChange={(identity) => setForm({ ...form, parentIdentity: identity })}
                   />
                 </div>
@@ -519,9 +632,10 @@ const StudentsPage = () => {
                     <p className="mt-1 text-xs text-slate-400">La photo et les empreintes capturées ici alimentent la carte KCS officielle.</p>
                   </div>
                   <KcsIdCard entity={{
-                    full_name: `${form.parentFirstName} ${form.parentLastName}`.trim() || 'Parent KCS',
+                    full_name: `${form.parentLastName} ${form.parentMiddleName} ${form.parentFirstName}`.replace(/\s+/g, ' ').trim() || 'Parent KCS',
                     role: 'Parent',
                     phone: form.parentPhone,
+          address: form.parentAddress,
                     email: form.parentEmail,
                     ...form.parentIdentity,
                   }} />
@@ -544,9 +658,10 @@ const StudentsPage = () => {
                     <button type="button" onClick={() => removeStudentDraft(index)} className="text-xs text-rose-300 hover:text-rose-200">Retirer</button>
                   ) : null}
                 </div>
-                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                  <input value={student.firstName} onChange={(event) => updateStudentDraft(index, 'firstName', event.target.value)} placeholder="Prénom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                   <input value={student.lastName} onChange={(event) => updateStudentDraft(index, 'lastName', event.target.value)} placeholder="Nom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
+                  <input value={student.middleName} onChange={(event) => updateStudentDraft(index, 'middleName', event.target.value)} placeholder="Postnom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
+                  <input value={student.firstName} onChange={(event) => updateStudentDraft(index, 'firstName', event.target.value)} placeholder="Prénom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
                   <input type="email" value={student.email} onChange={(event) => updateStudentDraft(index, 'email', event.target.value)} placeholder="Email élève" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
                   <select value={student.classLevel} onChange={(event) => updateStudentDraft(index, 'classLevel', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue">
                     <option value="">Classe non assignée</option>
@@ -555,18 +670,17 @@ const StudentsPage = () => {
                   <select value={student.classSuffix} onChange={(event) => updateStudentDraft(index, 'classSuffix', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" disabled={!student.classLevel}>
                     {classSuffixes.map((suffix) => <option key={suffix || 'none'} value={suffix}>{suffix ? `Suffixe ${suffix}` : 'Sans suffixe'}</option>)}
                   </select>
-                  <input type="date" value={student.dateOfBirth} onChange={(event) => updateStudentDraft(index, 'dateOfBirth', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
+                  <DateSelect value={student.dateOfBirth} onChange={(event) => updateStudentDraft(index, 'dateOfBirth', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" required />
                   <select value={student.gender} onChange={(event) => updateStudentDraft(index, 'gender', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue">
                     <option value="F">Fille</option>
                     <option value="M">Garçon</option>
                     <option value="O">Autre</option>
                   </select>
-                  <input value={student.address} onChange={(event) => updateStudentDraft(index, 'address', event.target.value)} placeholder="Adresse" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue md:col-span-2" />
                 </div>
                 <div className="mt-4">
                   <IdentityCapturePanel
                     value={student.identity}
-                    subjectName={`${student.firstName} ${student.lastName}`}
+                    subjectName={`${student.lastName} ${student.middleName} ${student.firstName}`}
                     onChange={(identity) => updateStudentDraft(index, 'identity', identity)}
                     compact
                   />
@@ -577,7 +691,7 @@ const StudentsPage = () => {
                     <p className="mt-1 text-xs text-slate-400">La carte utilise l'identité visuelle KCS, la photo et les empreintes reliées au lecteur.</p>
                   </div>
                   <KcsIdCard entity={{
-                    full_name: `${student.firstName} ${student.lastName}`.trim() || `Élève ${index + 1}`,
+                    full_name: `${student.lastName} ${student.middleName} ${student.firstName}`.replace(/\s+/g, ' ').trim() || `Élève ${index + 1}`,
                     role: 'Élève',
                     class_name: [student.classLevel, student.classSuffix].filter(Boolean).join(' '),
                     email: student.email,
@@ -590,9 +704,9 @@ const StudentsPage = () => {
                 </div>
 
                 {error ? <p className="mt-4 text-sm text-rose-300">{error}</p> : null}
-                <div className="mt-5 flex flex-wrap justify-end gap-3 border-t border-github-border pt-4">
-                  <button type="button" onClick={() => setFamilyDialogOpen(false)} className="rounded-xl border border-github-border bg-slate-950/50 px-4 py-3 text-sm text-slate-200 hover:bg-slate-800/60">Fermer</button>
-                  <button type="button" onClick={() => void submitFamily()} disabled={submitting} className="rounded-xl bg-kcs-blue px-5 py-3 text-sm font-semibold text-slate-950 disabled:opacity-60">
+                <div className="sticky bottom-0 z-20 -mx-5 mt-5 flex flex-wrap justify-end gap-3 border-t border-emerald-300/30 bg-slate-950/95 px-5 py-4 shadow-[0_-18px_35px_rgba(2,6,23,0.9)] backdrop-blur-xl sm:-mx-6 sm:px-6">
+                  <button type="button" onClick={closeFamilyWorkspace} className="rounded-xl border border-github-border bg-slate-950/50 px-4 py-3 text-sm text-slate-200 hover:bg-slate-800/60">Fermer</button>
+                  <button type="button" onClick={() => void submitFamily()} disabled={submitting} className="savanex-primary-family-button disabled:cursor-not-allowed disabled:opacity-60">
                     {submitting ? 'Enregistrement en cours...' : 'Enregistrer la famille'}
                   </button>
                 </div>
@@ -626,14 +740,18 @@ const StudentsPage = () => {
                 <div className="space-y-4">
                   <section className="rounded-2xl border border-github-border bg-slate-950/35 p-4">
                     <p className="text-xs font-bold uppercase tracking-[0.2em] text-cyan-300">Identité de l'élève</p>
-                    <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                    <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                      <label className="grid gap-1 text-xs font-semibold text-slate-400">
+                        Nom
+                        <input value={editForm.lastName} onChange={(event) => setEditField('lastName', event.target.value)} placeholder="Nom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
+                      </label>
+                      <label className="grid gap-1 text-xs font-semibold text-slate-400">
+                        Postnom
+                        <input value={editForm.middleName} onChange={(event) => setEditField('middleName', event.target.value)} placeholder="Postnom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
+                      </label>
                       <label className="grid gap-1 text-xs font-semibold text-slate-400">
                         Prénom
                         <input value={editForm.firstName} onChange={(event) => setEditField('firstName', event.target.value)} placeholder="Prénom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
-                      </label>
-                      <label className="grid gap-1 text-xs font-semibold text-slate-400">
-                        Nom / postnom
-                        <input value={editForm.lastName} onChange={(event) => setEditField('lastName', event.target.value)} placeholder="Nom ou postnom" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
                       </label>
                       <label className="grid gap-1 text-xs font-semibold text-slate-400">
                         Email élève
@@ -641,13 +759,19 @@ const StudentsPage = () => {
                       </label>
                       <label className="grid gap-1 text-xs font-semibold text-slate-400">
                         Date de naissance
-                        <input type="date" value={editForm.dateOfBirth || ''} onChange={(event) => setEditField('dateOfBirth', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
+                        <DateSelect value={editForm.dateOfBirth || ''} onChange={(event) => setEditField('dateOfBirth', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
                       </label>
                     </div>
                   </section>
+                  <IdentityCapturePanel
+                    value={editForm.identity}
+                    subjectName={`${editForm.lastName} ${editForm.middleName} ${editForm.firstName}`.replace(/\s+/g, ' ').trim()}
+                    onChange={(identity) => setEditField('identity', identity)}
+                    compact
+                  />
                   <section className="rounded-2xl border border-github-border bg-slate-950/35 p-4">
                     <p className="text-xs font-bold uppercase tracking-[0.2em] text-emerald-300">Classe et profil</p>
-                    <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                    <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                       <label className="grid gap-1 text-xs font-semibold text-slate-400">
                         Niveau
                         <select value={editForm.classLevel} onChange={(event) => setEditField('classLevel', event.target.value)} className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue">
@@ -668,10 +792,6 @@ const StudentsPage = () => {
                           <option value="M">Garçon</option>
                           <option value="O">Autre</option>
                         </select>
-                      </label>
-                      <label className="grid gap-1 text-xs font-semibold text-slate-400">
-                        Adresse
-                        <input value={editForm.address} onChange={(event) => setEditField('address', event.target.value)} placeholder="Adresse" className="w-full rounded-xl border border-github-border bg-slate-950/70 px-4 py-3 text-sm text-slate-100 outline-none focus:border-kcs-blue" />
                       </label>
                     </div>
                   </section>
@@ -699,9 +819,9 @@ const StudentsPage = () => {
                 </div>
 
                 {error ? <p className="mt-4 text-sm text-rose-300">{error}</p> : null}
-                <div className="mt-5 flex flex-wrap justify-end gap-3 border-t border-github-border pt-4">
-                  <button type="button" onClick={() => setEditingStudent(null)} className="rounded-xl border border-github-border bg-slate-950/50 px-4 py-3 text-sm text-slate-200 hover:bg-slate-800/60">Annuler</button>
-                  <button type="button" onClick={() => void saveEditedStudent()} disabled={savingEdit} className="rounded-xl bg-amber-300 px-5 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-amber-400/20 disabled:opacity-60">
+                <div className="mt-6 flex flex-wrap justify-end gap-3 rounded-2xl border border-slate-500/60 bg-slate-800 px-5 py-4 shadow-lg">
+                  <button type="button" onClick={() => setEditingStudent(null)} className="rounded-xl border-2 border-slate-400 bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800">Annuler</button>
+                  <button type="button" onClick={() => void saveEditedStudent()} disabled={savingEdit} className="savanex-student-save-button min-w-72 rounded-xl border-2 px-8 py-4 text-base font-black transition hover:scale-[1.02] focus:outline-none focus:ring-4 focus:ring-cyan-200/60 disabled:opacity-60">
                     {savingEdit ? 'Modification...' : 'Enregistrer les modifications'}
                   </button>
                 </div>
@@ -753,7 +873,15 @@ const StudentsPage = () => {
       {loading ? <p className="mb-4 text-sm text-slate-400">Chargement des élèves...</p> : null}
       <DataTable columns={columns} data={filtered} />
 
-      <EntityDetailPanel entity={selectedStudent} type="student" onClose={() => setSelectedStudent(null)} />
+      <EntityDetailPanel
+        entity={selectedStudent}
+        type="student"
+        onClose={() => setSelectedStudent(null)}
+        onEdit={(student) => {
+          setSelectedStudent(null);
+          openEditDialog(student);
+        }}
+      />
 
       <section className="mt-6 grid gap-4 xl:grid-cols-2">
         <article className="card p-5">

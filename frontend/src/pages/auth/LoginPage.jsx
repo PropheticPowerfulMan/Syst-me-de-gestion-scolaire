@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { authService } from '../../services/api';
@@ -17,6 +18,7 @@ const LoginPage = () => {
   const [resetError, setResetError] = useState('');
   const [resetOpen, setResetOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [passwordVisible, setPasswordVisible] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -27,18 +29,6 @@ const LoginPage = () => {
       setResetOpen(true);
     }
   }, []);
-
-  const enterDemo = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await authService.demoLogin();
-      setAuth({ access: data.access, refresh: data.refresh, user: data.user });
-      navigate('/dashboard');
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -79,7 +69,7 @@ const LoginPage = () => {
 
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
-      <div className="card w-full max-w-md p-8 page-enter">
+      <div className="savanex-login-panel card w-full max-w-2xl p-8 page-enter sm:p-10 lg:p-12">
         <div className="flex flex-col items-center text-center">
           <SchoolLogo size="lg" />
           <p className="mt-4 text-xs font-semibold uppercase tracking-[0.24em] text-kcs-blue">Kinshasa Christian School</p>
@@ -88,11 +78,6 @@ const LoginPage = () => {
         </div>
 
         <form className="mt-6 space-y-4" onSubmit={onSubmit}>
-          <div className="rounded-xl border border-kcs-blue/25 bg-kcs-blue/10 px-3 py-2 text-left text-xs text-slate-300">
-            <p className="font-semibold text-sky-200">Connexion réelle locale</p>
-            <p className="mt-1">Identifiant: <span className="font-mono text-slate-100">admin</span></p>
-            <p>Mot de passe: <span className="font-mono text-slate-100">admin123</span></p>
-          </div>
 
           <div>
             <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">Identifiant ou code d'accès</label>
@@ -107,13 +92,19 @@ const LoginPage = () => {
 
           <div>
             <label className="mb-1 block text-xs uppercase tracking-wide text-slate-400">{t('auth.password')}</label>
-            <input
-              type="password"
-              value={form.password}
-              onChange={(e) => setForm((prev) => ({ ...prev, password: e.target.value }))}
-              className="w-full rounded-xl border border-github-border bg-slate-950/55 px-3 py-2 text-sm text-slate-100 backdrop-blur focus:border-kcs-blue focus:outline-none focus:ring-2 focus:ring-kcs-blue/20"
-              required
-            />
+            <div className="relative">
+              <input
+                type={passwordVisible ? 'text' : 'password'}
+                value={form.password}
+                onChange={(e) => setForm((prev) => ({ ...prev, password: e.target.value }))}
+                className="w-full rounded-xl border border-github-border bg-slate-950/55 px-3 py-2 pr-11 text-sm text-slate-100 backdrop-blur focus:border-kcs-blue focus:outline-none focus:ring-2 focus:ring-kcs-blue/20"
+                autoComplete="current-password"
+                required
+              />
+              <button type="button" onClick={() => setPasswordVisible((current) => !current)} className="absolute inset-y-0 right-0 flex w-11 items-center justify-center text-slate-400 transition hover:text-sky-200" aria-label={passwordVisible ? 'Cacher le mot de passe' : 'Afficher le mot de passe'}>
+                {passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
           </div>
 
           {error && <p className="text-sm text-rose-400">{error}</p>}
@@ -179,15 +170,6 @@ const LoginPage = () => {
               </form>
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={enterDemo}
-            disabled={loading}
-            className="w-full rounded-xl border border-github-border bg-slate-900/55 px-4 py-2 font-semibold text-slate-100 transition hover:border-kcs-blue/50 hover:text-sky-200 disabled:opacity-50"
-          >
-            Entrer en démo sans enregistrement
-          </button>
         </form>
       </div>
     </div>

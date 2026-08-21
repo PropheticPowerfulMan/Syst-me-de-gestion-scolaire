@@ -8,6 +8,7 @@ import {
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
 const DEMO_ACCESS_TOKEN = 'demo-access-token';
+const DEMO_MODE_ENABLED = String(import.meta.env.VITE_ENABLE_DEMO_MODE || '').trim().toLowerCase() === 'true';
 const DIRECTORY_REQUEST_TIMEOUT_MS = 10000;
 
 const demoUser = {
@@ -135,7 +136,7 @@ const buildDemoLivingProfile = (studentId) => {
   };
 };
 
-const isDemoSession = () => useAuthStore.getState().accessToken === DEMO_ACCESS_TOKEN;
+const isDemoSession = () => DEMO_MODE_ENABLED && useAuthStore.getState().accessToken === DEMO_ACCESS_TOKEN;
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
@@ -153,7 +154,13 @@ api.interceptors.request.use((config) => {
 });
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const method = response.config.method?.toUpperCase();
+    if (method && ['PUT', 'PATCH', 'DELETE'].includes(method)) {
+      window.dispatchEvent(new CustomEvent('ecosystem:mutation-success', { detail: { message: response.data?.detail || response.data?.message || (method === 'DELETE' ? "Entité supprimée dans tout l'écosystème." : "Modification enregistrée et synchronisée dans l'écosystème.") } }));
+    }
+    return response;
+  },
   async (error) => {
     const original = error.config;
     if (error.response?.status === 401 && !original._retry) {
@@ -168,7 +175,6 @@ api.interceptors.response.use(
         const res = await axios.post(`${API_BASE_URL}/auth/refresh/`, { refresh });
         const newAccess = res.data.access;
         useAuthStore.setState({ accessToken: newAccess });
-        localStorage.setItem('savanex_access', newAccess);
         original.headers.Authorization = `Bearer ${newAccess}`;
         return api(original);
       } catch (refreshError) {
@@ -215,6 +221,7 @@ const buildSharedParentMap = (parents) => {
 
 const mapSharedStudentToSavanexStudent = (student, parentMap) => {
   const externalIds = normalizeDirectoryExternalIds(student?.externalIds);
+  const savanexExternalId = externalIds.find((entry) => entry.appSlug.toUpperCase() === 'SAVANEX')?.externalId || '';
   const parent = parentMap.get(student?.parentId) || null;
   const parentExternalIds = normalizeDirectoryExternalIds(parent?.externalIds);
   const preferredStudentId =
@@ -229,8 +236,8 @@ const mapSharedStudentToSavanexStudent = (student, parentMap) => {
     email: student?.email || '',
     avatar: null,
     kcs_card_id: null,
-    photo_data: '',
-    photo_source: 'orbit',
+    photo_data: student?.photoData || '',
+    photo_source: student?.photoSource || 'orbit',
     left_fingerprint_data: '',
     right_fingerprint_data: '',
     has_photo: false,
@@ -239,16 +246,16 @@ const mapSharedStudentToSavanexStudent = (student, parentMap) => {
     password_generated_by_system: false,
     date_of_birth: student?.dateOfBirth || null,
     gender: student?.gender || '',
-    address: '',
     current_class: student?.classId || null,
     class_name: student?.className || null,
     parent: parent?.id || null,
     parent_name: parent?.fullName || '',
     parent_email: parent?.email || '',
     parent_phone: parent?.phone || '',
+    parent_address: parent?.physicalAddress || '',
     parent_external_id: parentExternalIds[0]?.externalId || '',
     parent_kcs_card_id: null,
-    parent_photo_data: '',
+    parent_photo_data: parent?.photoData || '',
     parent_left_fingerprint_data: '',
     parent_right_fingerprint_data: '',
     enrollment_date: null,
@@ -258,6 +265,7 @@ const mapSharedStudentToSavanexStudent = (student, parentMap) => {
     source_label: 'Orbit',
     is_read_only: false,
     orbit_id: student?.id || null,
+    savanex_external_id: savanexExternalId,
     external_ids: externalIds,
   };
 };
@@ -277,6 +285,8 @@ const mapSavanexStudentPatchToOrbit = (data) => {
     ...(data?.date_of_birth !== undefined ? { dateOfBirth: data.date_of_birth || null } : {}),
     ...(className ? { className } : {}),
     ...(data?.notes !== undefined ? { notes: data.notes } : {}),
+    ...(data?.photo_data !== undefined ? { photoData: data.photo_data || null } : {}),
+    ...(data?.photo_source !== undefined ? { photoSource: data.photo_source || null } : {}),
   };
 };
 
@@ -295,7 +305,23 @@ const mergeLocalAndSharedStudents = (localStudents, sharedDirectory) => {
         .filter(Boolean)
       : []
   );
-  const visibleLocalStudents = safeLocalStudents;
+  const visibleLocalStudents = sharedDirectory?.source === 'orbit'
+    ? safeLocalStudents.filter((student) => {
+      const localStudentId = typeof student?.student_id === 'string'
+        ? student.student_id.trim().toLowerCase()
+        : '';
+      return localStudentId ? centralSavanexStudentIds.has(localStudentId) : false;
+    })
+    : safeLocalStudents;
+
+  const sharedStudentBySavanexId = new Map(
+    sharedStudents.flatMap((student) => {
+      const savanexId = student.external_ids
+        .find((entry) => entry.appSlug.toUpperCase() === 'SAVANEX')
+        ?.externalId?.trim()?.toLowerCase();
+      return savanexId ? [[savanexId, student]] : [];
+    })
+  );
 
   const localStudentIds = new Set(
     visibleLocalStudents
@@ -310,12 +336,31 @@ const mergeLocalAndSharedStudents = (localStudents, sharedDirectory) => {
   });
 
   return [
-    ...visibleLocalStudents.map((student) => ({
-      ...student,
-      source: student?.source || 'local',
-      source_label: student?.source_label || 'SAVANEX',
-      is_read_only: Boolean(student?.is_read_only),
-    })),
+    ...visibleLocalStudents.map((student) => {
+      const localId = typeof student?.student_id === 'string'
+        ? student.student_id.trim().toLowerCase()
+        : '';
+      const sharedStudent = localId ? sharedStudentBySavanexId.get(localId) : null;
+
+      return {
+        ...student,
+        ...(sharedStudent ? {
+          parent_name: sharedStudent.parent_name || student.parent_name,
+          parent_email: sharedStudent.parent_email || student.parent_email,
+          parent_phone: sharedStudent.parent_phone || student.parent_phone,
+          parent_address: sharedStudent.parent_address || student.parent_address,
+          parent_external_id: sharedStudent.parent_external_id || student.parent_external_id,
+          savanex_external_id: sharedStudent.savanex_external_id || student.student_id,
+          orbit_id: sharedStudent.orbit_id || student.orbit_id,
+          external_ids: sharedStudent.external_ids || student.external_ids,
+          photo_data: sharedStudent.photo_data || student.photo_data || '',
+          photo_source: sharedStudent.photo_source || student.photo_source || '',
+        } : {}),
+        source: student?.source || 'local',
+        source_label: student?.source_label || 'SAVANEX',
+        is_read_only: Boolean(student?.is_read_only),
+      };
+    }),
     ...dedupedSharedStudents,
   ];
 };
@@ -333,12 +378,20 @@ export const authService = {
     const res = await api.post('/auth/reset-password/', { uid, token, password });
     return res.data;
   },
-  async demoLogin() {
-    return {
-      access: DEMO_ACCESS_TOKEN,
-      refresh: 'demo-refresh-token',
-      user: demoUser,
-    };
+  async getProfile() {
+    const res = await api.get('/users/me/');
+    return res.data;
+  },
+  async updateProfile(data) {
+    const res = await api.patch('/users/me/', data);
+    return res.data;
+  },
+  async changePassword(oldPassword, newPassword) {
+    const res = await api.post('/users/change-password/', {
+      old_password: oldPassword,
+      new_password: newPassword,
+    });
+    return res.data;
   },
 };
 
@@ -415,20 +468,13 @@ export const studentsService = {
       }));
     }
 
-    const [localResult, sharedResult] = await Promise.allSettled([
+    const [localResponse, sharedDirectory] = await Promise.all([
       api.get('/students/'),
-      api.get('/integration/shared-directory/', { timeout: DIRECTORY_REQUEST_TIMEOUT_MS }),
+      sharedDirectoryService.get(),
     ]);
-
-    const localStudents = localResult.status === 'fulfilled'
-      ? (Array.isArray(localResult.value.data) ? localResult.value.data : (localResult.value.data.results || []))
-      : [];
-    const sharedDirectory = sharedResult.status === 'fulfilled' ? sharedResult.value.data : null;
-
-    if (localResult.status === 'rejected' && sharedResult.status === 'rejected') {
-      throw localResult.reason;
-    }
-
+    const localStudents = Array.isArray(localResponse.data)
+      ? localResponse.data
+      : (localResponse.data?.results || []);
     return mergeLocalAndSharedStudents(localStudents, sharedDirectory);
   },
 
@@ -475,6 +521,14 @@ export const studentsService = {
     const res = await api.delete(`/students/${id}/`);
     return res.data;
   },
+
+  async resetAccess(identifier, options = {}) {
+    const path = options.entityType
+      ? `/users/reset-access/${options.entityType}/${encodeURIComponent(identifier)}/`
+      : `/users/${identifier}/reset-access/`;
+    const res = await api.post(path, options.entityData || {});
+    return res.data;
+  },
 };
 
 export const sharedDirectoryService = {
@@ -485,6 +539,13 @@ export const sharedDirectoryService = {
 };
 
 export const parentsService = {
+  async resetAccess(identifier, options = {}) {
+    const path = options.entityType
+      ? `/users/reset-access/${options.entityType}/${encodeURIComponent(identifier)}/`
+      : `/users/${identifier}/reset-access/`;
+    const res = await api.post(path);
+    return res.data;
+  },
   async update(id, data, options = {}) {
     if (isDemoSession()) {
       useAuthStore.getState().clearAuth();
@@ -497,6 +558,9 @@ export const parentsService = {
         ...(data?.last_name !== undefined ? { lastName: data.last_name } : {}),
         ...(data?.email !== undefined ? { email: data.email || null } : {}),
         ...(data?.phone !== undefined ? { phone: data.phone || null } : {}),
+        ...(data?.address !== undefined ? { physicalAddress: data.address || null } : {}),
+        ...(data?.photo_data !== undefined ? { photoData: data.photo_data || null } : {}),
+        ...(data?.photo_source !== undefined ? { photoSource: data.photo_source || null } : {}),
       }, {
         params: { identifierType: options.identifierType || 'orbitId' },
       });
@@ -620,8 +684,32 @@ export const teachersService = {
       }));
     }
 
-    const res = await api.get('/teachers/');
-    return Array.isArray(res.data) ? res.data : (res.data.results || []);
+    const directory = await sharedDirectoryService.get();
+    return (Array.isArray(directory?.teachers) ? directory.teachers : []).map((teacher) => ({
+      id: `orbit:${teacher.id}`,
+      orbit_id: teacher.id,
+      teacher_id: teacher.displayId || teacher.employeeId || teacher.id,
+      employee_id: teacher.employeeId || teacher.displayId || teacher.id,
+      full_name: teacher.fullName,
+      first_name: teacher.firstName || '',
+      middle_name: teacher.middleName || '',
+      last_name: teacher.lastName || '',
+      email: teacher.email || '',
+      phone: teacher.phone || '',
+      address: teacher.physicalAddress || '',
+      employee_type: teacher.employeeType || 'teacher',
+      employee_label: teacher.employeeType || 'Employé',
+      job_title: teacher.jobTitle || '',
+      specialization: teacher.subject || '',
+      department: teacher.department || '',
+      employment_status: teacher.status || 'active',
+      is_active: (teacher.status || 'ACTIVE') !== 'INACTIVE',
+      source: 'orbit',
+      source_label: 'Orbit',
+      is_read_only: false,
+      photo_data: teacher.photoData || '',
+      photo_source: teacher.photoSource || '',
+    }));
   },
 
   async create(data) {
@@ -640,6 +728,25 @@ export const teachersService = {
       throw new Error("Vous étiez en mode démo. La session démo a été fermée; reconnectez-vous au vrai SAVANEX pour modifier des employés.");
     }
 
+    if (String(id).startsWith('orbit:')) {
+      const orbitId = String(id).slice('orbit:'.length);
+      const res = await api.patch(`/integration/entities/teacher/${orbitId}/`, {
+        ...(data?.first_name !== undefined ? { firstName: data.first_name || null } : {}),
+        ...(data?.middle_name !== undefined ? { middleName: data.middle_name || null } : {}),
+        ...(data?.last_name !== undefined ? { lastName: data.last_name || null } : {}),
+        ...(data?.user_email !== undefined ? { email: data.user_email || null } : {}),
+        ...(data?.phone !== undefined ? { phone: data.phone || null } : {}),
+        ...(data?.address !== undefined ? { physicalAddress: data.address || null } : {}),
+        ...(data?.specialization !== undefined ? { subject: data.specialization || null } : {}),
+        ...(data?.employee_type !== undefined ? { employeeType: data.employee_type || null } : {}),
+        ...(data?.department !== undefined ? { department: data.department || null } : {}),
+        ...(data?.job_title !== undefined ? { jobTitle: data.job_title || null } : {}),
+        ...(data?.photo_data !== undefined ? { photoData: data.photo_data || null } : {}),
+        ...(data?.photo_source !== undefined ? { photoSource: data.photo_source || null } : {}),
+      }, { params: { identifierType: 'orbitId' } });
+      return res.data;
+    }
+
     const res = await api.patch(`/teachers/${id}/`, data);
     return res.data;
   },
@@ -648,6 +755,14 @@ export const teachersService = {
     if (isDemoSession()) {
       useAuthStore.getState().clearAuth();
       throw new Error("Vous étiez en mode démo. La session démo a été fermée; reconnectez-vous au vrai SAVANEX pour supprimer des employés.");
+    }
+
+    if (String(id).startsWith('orbit:')) {
+      const orbitId = String(id).slice('orbit:'.length);
+      const res = await api.delete(`/integration/entities/teacher/${orbitId}/`, {
+        params: { identifierType: 'orbitId' },
+      });
+      return res.data;
     }
 
     const res = await api.delete(`/teachers/${id}/`);
