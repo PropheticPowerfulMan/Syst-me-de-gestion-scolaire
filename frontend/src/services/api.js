@@ -8,16 +8,18 @@ import {
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8001/api';
 const DEMO_ACCESS_TOKEN = 'demo-access-token';
-const DEMO_MODE_ENABLED = String(import.meta.env.VITE_ENABLE_DEMO_MODE || '').trim().toLowerCase() === 'true';
+const IS_GITHUB_PAGES = typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+const DEMO_MODE_ENABLED = IS_GITHUB_PAGES
+  || String(import.meta.env.VITE_ENABLE_DEMO_MODE || '').trim().toLowerCase() === 'true';
 const DIRECTORY_REQUEST_TIMEOUT_MS = 10000;
 
 const demoUser = {
   id: 1,
-  username: 'admin',
-  email: 'admin@savanex.local',
-  first_name: 'Demo',
-  last_name: 'Admin',
-  full_name: 'Demo Admin',
+  username: 'admin.savanex',
+  email: 'administration@savanex.school',
+  first_name: 'Administration',
+  last_name: 'SAVANEX',
+  full_name: 'Administration SAVANEX',
   role: 'admin',
   language: 'fr',
 };
@@ -137,6 +139,8 @@ const buildDemoLivingProfile = (studentId) => {
 };
 
 const isDemoSession = () => DEMO_MODE_ENABLED && useAuthStore.getState().accessToken === DEMO_ACCESS_TOKEN;
+
+export const isDemoModeEnabled = () => DEMO_MODE_ENABLED;
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
